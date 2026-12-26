@@ -389,11 +389,13 @@
       const email = el.adminEmailInput.value.trim();
 
       if (state.requiresEmail && !email) {
-        showAlert('Please enter your admin email.', 'error');
+        showAlert('Please enter your admin email (majiyuvaraj@gmail.com).', 'error');
+        el.adminEmailInput.focus();
         return;
       }
       if (!password) {
         showAlert('Please enter your admin password.', 'error');
+        el.adminPasswordInput.focus();
         return;
       }
 

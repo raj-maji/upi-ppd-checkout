@@ -148,6 +148,18 @@ function clearAdminFailures(ip) {
   adminAuthFailTracker.delete(ip);
 }
 
+function isSecureRequest(req) {
+  if (req.socket && req.socket.encrypted) return true;
+  if (config.trustProxy) {
+    const proto = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    if (proto === 'https') return true;
+  }
+  return false;
+}
+
 function getAuthenticatedAdminSession(req) {
   if (!config.adminEnabled) return null;
   const cookies = parseCookies(req);
@@ -607,7 +619,7 @@ async function handleAdminLogin(req, res) {
         value: token,
         maxAgeSeconds: rememberMe ? ttlSeconds : undefined,
         sameSite: 'Strict',
-        secure: config.isProduction,
+        secure: isSecureRequest(req),
       }),
     }
   );
@@ -623,7 +635,7 @@ async function handleAdminLogout(req, res) {
       'Set-Cookie': buildClearCookie({
         name: ADMIN_COOKIE_NAME,
         sameSite: 'Strict',
-        secure: config.isProduction,
+        secure: isSecureRequest(req),
       }),
     }
   );
@@ -1381,7 +1393,7 @@ async function serveStaticFile(req, res, pathname) {
     res.statusCode = 200;
     res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Length', stat.size);
-    res.setHeader('Cache-Control', ext === '.html' ? 'no-cache' : 'public, max-age=300');
+    res.setHeader('Cache-Control', 'no-cache');
 
     if (req.method === 'HEAD') {
       res.end();
