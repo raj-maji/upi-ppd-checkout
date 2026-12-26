@@ -7,12 +7,15 @@
     orders: [],
     filter: 'pending_verification',
     timer: null,
-    requiresEmail: false,
+    requiresEmail: true,
+    configured: true,
+    configIssue: null,
   };
 
   const el = {
     adminAlert: document.getElementById('adminAlert'),
     loginPanel: document.getElementById('loginPanel'),
+    loginInlineAlert: document.getElementById('loginInlineAlert'),
     loginSubtitle: document.getElementById('loginSubtitle'),
     loginForm: document.getElementById('loginForm'),
     adminEmailField: document.getElementById('adminEmailField'),
@@ -38,10 +41,19 @@
     if (!message) {
       el.adminAlert.classList.add('hidden');
       el.adminAlert.textContent = '';
+      if (el.loginInlineAlert) {
+        el.loginInlineAlert.classList.add('hidden');
+        el.loginInlineAlert.textContent = '';
+      }
       return;
     }
-    el.adminAlert.className = `alert alert-${type || 'error'}`;
+    const cls = `alert alert-${type || 'error'}`;
+    el.adminAlert.className = cls;
     el.adminAlert.textContent = message;
+    if (el.loginInlineAlert && !el.loginPanel.classList.contains('hidden')) {
+      el.loginInlineAlert.className = cls;
+      el.loginInlineAlert.textContent = message;
+    }
   }
 
   function formatInr(amount) {
@@ -363,6 +375,16 @@
     el.loginForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       showAlert('');
+
+      if (!state.configured) {
+        const msg =
+          state.configIssue === 'password_too_short'
+            ? 'ADMIN_PASSWORD on this server is shorter than 8 characters. Update ADMIN_PASSWORD to 8+ characters in .env or Render Environment and redeploy.'
+            : 'ADMIN_PASSWORD is not set on this server yet. Add ADMIN_PASSWORD (8+ characters) in .env or Render Environment and redeploy.';
+        showAlert(msg, 'error');
+        return;
+      }
+
       const password = el.adminPasswordInput.value;
       const email = el.adminEmailInput.value.trim();
 
@@ -399,6 +421,8 @@
 
     try {
       const session = await apiFetch('/api/admin/session');
+      state.configured = Boolean(session.configured);
+      state.configIssue = session.configIssue || null;
       state.requiresEmail = Boolean(session.requiresEmail);
       el.adminEmailField.classList.toggle('hidden', !state.requiresEmail);
 
@@ -407,18 +431,24 @@
         el.adminPasswordInput.placeholder = 'Enter ADMIN_API_KEY (or switch to ADMIN_PASSWORD in .env)';
       }
 
-      if (!session.configured) {
-        showLogin('Admin login is disabled. Set ADMIN_PASSWORD (8+ characters) in your .env or host Environment tab.');
-        el.loginBtn.disabled = true;
+      if (!state.configured) {
+        const setupMsg =
+          state.configIssue === 'password_too_short'
+            ? 'ADMIN_PASSWORD on this server is under 8 characters. Update ADMIN_PASSWORD (8+ chars) in .env or Render Environment, then restart/redeploy.'
+            : 'Admin login is not configured on this server yet. Add ADMIN_PASSWORD (8+ chars) in .env or Render Dashboard -> Environment, then restart/redeploy.';
+        el.loginBtn.disabled = false;
+        showLogin(setupMsg);
         return;
       }
 
+      el.loginBtn.disabled = false;
       if (session.authenticated) {
         await loadOrders(false);
       } else {
         showLogin('');
       }
     } catch (err) {
+      el.loginBtn.disabled = false;
       showLogin(err.message || 'Unable to verify admin session.');
     }
   }

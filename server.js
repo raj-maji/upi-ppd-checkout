@@ -512,9 +512,14 @@ async function handleGetConfig(req, res) {
 
 async function handleAdminSession(req, res) {
   const session = getAuthenticatedAdminSession(req);
+  let configIssue = null;
+  if (!config.adminEnabled) {
+    configIssue = config.adminPassword.length > 0 ? 'password_too_short' : 'not_configured';
+  }
   sendJson(res, 200, {
     authenticated: Boolean(session),
     configured: config.adminEnabled,
+    configIssue,
     requiresEmail: config.adminRequiresEmail,
     usesPassword: config.adminPasswordConfigured,
     usesApiKeyFallback: !config.adminPasswordConfigured && config.adminKeyConfigured,
