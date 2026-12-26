@@ -1,0 +1,45 @@
+services:
+  - type: web
+    name: upi-ppd-checkout
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: TRUST_PROXY
+        value: "true"
+      - key: PAYMENT_MODE
+        value: manual_upi
+      - key: UPI_ID
+        value: 9875350176-1@nyes
+      - key: MERCHANT_NAME
+        value: Yuvaraj Maji
+      - key: PRODUCT_NAME
+        value: PPD Digital Access (PDF)
+      - key: PRODUCT_PRICE_INR
+        value: "199"
+      - key: TOKEN_SECRET
+        generateValue: true
+      - key: ADMIN_API_KEY
+        generateValue: true
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+    # Recommended for production (requires paid Starter plan on Render):
+    # Mount a Persistent Disk so orders.json and private PDF files survive redeploys,
+    # then set DATA_DIR=/var/data, CONTENT_FILE_PATH=/var/data/content.pdf,
+    # and PROTECTED_DOC_PATH=/var/data/protected-document.json.
+    # disk:
+    #   name: ppd-data
+    #   mountPath: /var/data
+    #   sizeGB: 1

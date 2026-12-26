@@ -1,0 +1,2 @@
+# Place your protected paid PDF/PPD file here as: content.pdf
+# Files in this folder are NEVER served publicly — only via signed server tokens after payment verification.

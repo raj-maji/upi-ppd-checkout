@@ -1,0 +1,18 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+
+# Order database & logs
+data/
+*.log
+
+# Private paid content (never commit real paid PDFs)
+private/*
+!private/.gitkeep
+
+# Optional local QR image (keep only if you intend to publish it)
+# public/assets/upi-qr.jpg

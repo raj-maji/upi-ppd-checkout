@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Syntax check backend and frontend scripts
+        run: |
+          node --check server.js
+          node --check lib/config.js
+          node --check lib/security.js
+          node --check lib/store.js
+          node --check lib/razorpay.js
+          node --check lib/sample-pdf.js
+          node --check public/js/app.js
+          node --check public/js/admin.js
+          node --check public/js/protected-viewer.js
+          echo "All JS files passed syntax check."
+
+      - name: Ensure secrets and private content are not tracked
+        run: |
+          BAD="$(git ls-files | grep -E '(^\.env($|\.)|^data/|^private/)' | grep -vE '^(\.env\.example|private/\.gitkeep)$' || true)"
+          if [ -n "$BAD" ]; then
+            echo "ERROR: Private or secret files are tracked in Git:"
+            echo "$BAD"
+            exit 1
+          fi
+          echo "No secret or private files tracked."
