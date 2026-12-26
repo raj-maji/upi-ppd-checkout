@@ -1,13 +1,13 @@
 'use strict';
 
 (function () {
+  const STORAGE_KEY = 'ppd_checkout_session_v1';
   const POLL_INTERVAL_MS = 5000;
 
   const state = {
     config: null,
-    user: null,
-    orders: [],
     order: null,
+    orderAccessKey: null,
     upiUri: '',
     razorpay: null,
     access: null,
@@ -31,17 +31,12 @@
     orderIdDisplay: document.getElementById('orderIdDisplay'),
     startNewOrderBtn: document.getElementById('startNewOrderBtn'),
 
-    userHeaderChip: document.getElementById('userHeaderChip'),
-    userHeaderName: document.getElementById('userHeaderName'),
-    userLogoutBtn: document.getElementById('userLogoutBtn'),
-
     stepPay: document.getElementById('stepPay'),
     stepVerify: document.getElementById('stepVerify'),
     stepUnlock: document.getElementById('stepUnlock'),
 
     globalAlert: document.getElementById('globalAlert'),
     sampleFileNotice: document.getElementById('sampleFileNotice'),
-    myOrdersStrip: document.getElementById('myOrdersStrip'),
 
     manualPayPanel: document.getElementById('manualPayPanel'),
     qrImage: document.getElementById('qrImage'),
@@ -50,25 +45,11 @@
     upiIdDisplay: document.getElementById('upiIdDisplay'),
     copyUpiBtn: document.getElementById('copyUpiBtn'),
     openUpiAppBtn: document.getElementById('openUpiAppBtn'),
-
-    userAuthGate: document.getElementById('userAuthGate'),
-    tabSignIn: document.getElementById('tabSignIn'),
-    tabSignUp: document.getElementById('tabSignUp'),
-    userLoginForm: document.getElementById('userLoginForm'),
-    loginEmailInput: document.getElementById('loginEmailInput'),
-    loginPasswordInput: document.getElementById('loginPasswordInput'),
-    loginSubmitBtn: document.getElementById('loginSubmitBtn'),
-    userRegisterForm: document.getElementById('userRegisterForm'),
-    registerNameInput: document.getElementById('registerNameInput'),
-    registerEmailInput: document.getElementById('registerEmailInput'),
-    registerPasswordInput: document.getElementById('registerPasswordInput'),
-    registerSubmitBtn: document.getElementById('registerSubmitBtn'),
-
-    utrSection: document.getElementById('utrSection'),
-    signedInEmail: document.getElementById('signedInEmail'),
     rejectedBanner: document.getElementById('rejectedBanner'),
     utrForm: document.getElementById('utrForm'),
     utrInput: document.getElementById('utrInput'),
+    buyerEmailInput: document.getElementById('buyerEmailInput'),
+    buyerNameInput: document.getElementById('buyerNameInput'),
     submitUtrBtn: document.getElementById('submitUtrBtn'),
 
     razorpayPayPanel: document.getElementById('razorpayPayPanel'),
@@ -85,6 +66,7 @@
     pendingStatusText: document.getElementById('pendingStatusText'),
     checkStatusBtn: document.getElementById('checkStatusBtn'),
     pollHint: document.getElementById('pollHint'),
+    copyRecoveryBtnPending: document.getElementById('copyRecoveryBtnPending'),
 
     unlockedPanel: document.getElementById('unlockedPanel'),
     paidOrderId: document.getElementById('paidOrderId'),
@@ -93,6 +75,7 @@
     paidVerifiedAt: document.getElementById('paidVerifiedAt'),
     viewerModeBadge: document.getElementById('viewerModeBadge'),
     refreshAccessBtn: document.getElementById('refreshAccessBtn'),
+    copyRecoveryBtnPaid: document.getElementById('copyRecoveryBtnPaid'),
     protectedReader: document.getElementById('protectedReader'),
     protectedPagesHost: document.getElementById('protectedPagesHost'),
     floatingWatermark: document.getElementById('floatingWatermark'),
@@ -122,19 +105,6 @@
     });
   }
 
-  function buildPublicUpiUri() {
-    if (!state.config) return '#';
-    const params = new URLSearchParams({
-      pa: state.config.upiId,
-      pn: String(state.config.merchantName || '').slice(0, 50),
-      am: Number(state.config.priceInr || 0).toFixed(2),
-      cu: 'INR',
-      tn: state.order ? `Order ${state.order.id}` : 'PPD Payment',
-    });
-    if (state.order && state.order.id) params.set('tr', state.order.id);
-    return `upi://pay?${params.toString().replace(/\+/g, '%20').replace(/%40/gi, '@')}`;
-  }
-
   function showAlert(message, type) {
     if (!message) {
       el.globalAlert.classList.add('hidden');
@@ -145,9 +115,51 @@
     el.globalAlert.textContent = message;
   }
 
+  function saveSession(orderId, orderAccessKey) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ orderId, orderAccessKey }));
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }
+
+  function loadSession() {
+    const hash = window.location.hash || '';
+    if (hash.startsWith('#order=')) {
+      const params = new URLSearchParams(hash.slice(1));
+      const orderId = params.get('order') || '';
+      const orderAccessKey = params.get('key') || '';
+      if (orderId && orderAccessKey) {
+        saveSession(orderId, orderAccessKey);
+        if (window.history && window.history.replaceState) {
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        }
+        return { orderId, orderAccessKey };
+      }
+    }
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.orderId === 'string' && typeof parsed.orderAccessKey === 'string') {
+        return parsed;
+      }
+    } catch {
+      // Ignore malformed storage
+    }
+    return null;
+  }
+
+  function clearSession() {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore
+    }
+  }
+
   async function apiFetch(url, options) {
-    const opts = Object.assign({ credentials: 'same-origin' }, options);
-    const res = await fetch(url, opts);
+    const res = await fetch(url, options);
     let data = null;
     try {
       data = await res.json();
@@ -230,74 +242,25 @@
     el.qrFallback.classList.remove('hidden');
   }
 
-  function renderMyOrdersStrip() {
-    el.myOrdersStrip.textContent = '';
-    if (!state.user || state.orders.length <= 1) {
-      el.myOrdersStrip.classList.add('hidden');
-      return;
-    }
-    el.myOrdersStrip.classList.remove('hidden');
-    for (const entry of state.orders) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'order-pill-btn';
-      if (state.order && entry.order.id === state.order.id) btn.classList.add('active');
-      const shortStatus =
-        entry.order.status === 'paid'
-          ? 'Approved'
-          : entry.order.status === 'pending_verification'
-            ? 'Pending'
-            : entry.order.status === 'rejected'
-              ? 'Rejected'
-              : 'Unpaid';
-      btn.textContent = `${entry.order.id} · ${shortStatus}`;
-      btn.addEventListener('click', () => {
-        applyOrderPayload(entry);
-        renderMyOrdersStrip();
-      });
-      el.myOrdersStrip.appendChild(btn);
-    }
-  }
-
-  function renderUserHeader() {
-    if (state.user) {
-      el.userHeaderChip.classList.remove('hidden');
-      el.userHeaderName.textContent = state.user.name || state.user.email;
-      el.signedInEmail.textContent = state.user.email;
-    } else {
-      el.userHeaderChip.classList.add('hidden');
-      el.userHeaderName.textContent = 'Account';
-      el.signedInEmail.textContent = '-';
-    }
-  }
-
-  function renderAuthGateOrUtr() {
-    const signedIn = Boolean(state.user);
-    el.userAuthGate.classList.toggle('hidden', signedIn);
-    el.utrSection.classList.toggle('hidden', !signedIn);
-  }
-
-  function renderState() {
-    renderUserHeader();
-    renderMyOrdersStrip();
-
+  function renderOrderState() {
     const order = state.order;
-    el.orderIdDisplay.textContent = order ? order.id : state.user ? 'Creating...' : 'Sign in to generate';
+    if (!order) return;
+
+    el.orderIdDisplay.textContent = order.id;
     el.startNewOrderBtn.classList.toggle(
       'hidden',
-      !state.user || !order || order.status === 'created'
+      order.status === 'created' && order.paymentMode === state.config.paymentMode
     );
 
-    const status = order ? order.status : 'created';
-    setStepper(status);
-    setChip(status);
+    setStepper(order.status);
+    setChip(order.status);
 
     el.manualPayPanel.classList.add('hidden');
     el.razorpayPayPanel.classList.add('hidden');
     el.pendingPanel.classList.add('hidden');
     el.unlockedPanel.classList.add('hidden');
 
-    const isPaid = Boolean(order && order.status === 'paid' && state.access);
+    const isPaid = order.status === 'paid' && Boolean(state.access);
     el.lockedPreviewBox.classList.toggle('hidden', isPaid);
     el.unlockedPreviewNotice.classList.toggle('hidden', !isPaid);
 
@@ -326,7 +289,7 @@
       state.loadedAccessToken = null;
     }
 
-    if (order && order.status === 'pending_verification') {
+    if (order.status === 'pending_verification') {
       el.pendingPanel.classList.remove('hidden');
       el.pendingOrderId.textContent = order.id;
       el.pendingUtr.textContent = order.submittedUtr || '-';
@@ -338,26 +301,22 @@
 
     stopPolling();
 
-    const activeMode = order ? order.paymentMode : state.config ? state.config.paymentMode : 'manual_upi';
-    if (activeMode === 'razorpay' && state.user) {
+    if (order.paymentMode === 'razorpay') {
       el.razorpayPayPanel.classList.remove('hidden');
       el.rzMerchantName.textContent = state.config.merchantName;
-      el.rzAmount.textContent = formatInr(order ? order.amountInr : state.config.priceInr);
-      el.rzEmailInput.value = state.user.email;
+      el.rzAmount.textContent = formatInr(order.amountInr);
       el.rzConfigWarning.classList.toggle('hidden', Boolean(state.config.razorpayConfigured));
       el.payWithRazorpayBtn.disabled = !state.config.razorpayConfigured || !state.razorpay;
       return;
     }
 
-    // Default: always show UPI ID & QR code right on first visit!
     el.manualPayPanel.classList.remove('hidden');
     el.upiIdDisplay.textContent = state.config.upiId;
-    el.manualAmountInline.textContent = formatInr(order ? order.amountInr : state.config.priceInr);
-    el.openUpiAppBtn.href = state.upiUri || buildPublicUpiUri();
+    el.manualAmountInline.textContent = formatInr(order.amountInr);
+    if (state.upiUri) el.openUpiAppBtn.href = state.upiUri;
     updateQrDisplay();
-    renderAuthGateOrUtr();
 
-    if (order && order.status === 'rejected' && order.rejectionReason) {
+    if (order.status === 'rejected' && order.rejectionReason) {
       el.rejectedBanner.classList.remove('hidden');
       el.rejectedBanner.textContent = `Previous submission was rejected: ${order.rejectionReason}`;
     } else {
@@ -368,15 +327,14 @@
 
   function applyOrderPayload(payload) {
     state.order = payload.order;
-    state.upiUri = payload.upiUri || buildPublicUpiUri();
-    state.razorpay = payload.razorpay || null;
-    state.access = payload.access || null;
-
-    const idx = state.orders.findIndex((o) => o.order.id === payload.order.id);
-    if (idx >= 0) state.orders[idx] = payload;
-    else state.orders.unshift(payload);
-
-    renderState();
+    if (payload.orderAccessKey) {
+      state.orderAccessKey = payload.orderAccessKey;
+      saveSession(payload.order.id, payload.orderAccessKey);
+    }
+    if (payload.upiUri) state.upiUri = payload.upiUri;
+    if (payload.razorpay) state.razorpay = payload.razorpay;
+    if (payload.access) state.access = payload.access;
+    renderOrderState();
   }
 
   async function createNewOrder() {
@@ -389,53 +347,32 @@
     applyOrderPayload(payload);
   }
 
-  async function loadUserOrdersAndSelect() {
-    const data = await apiFetch('/api/my/orders');
-    state.orders = Array.isArray(data.orders) ? data.orders : [];
-
-    // Prefer an approved order, then pending verification, then newest unpaid matching current mode/price
-    const paid = state.orders.find((o) => o.order.status === 'paid');
-    if (paid) return applyOrderPayload(paid);
-
-    const pending = state.orders.find((o) => o.order.status === 'pending_verification');
-    if (pending) return applyOrderPayload(pending);
-
-    const rejected = state.orders.find((o) => o.order.status === 'rejected');
-    if (rejected) return applyOrderPayload(rejected);
-
-    const reusable = state.orders.find(
-      (o) =>
-        o.order.status === 'created' &&
-        o.order.paymentMode === state.config.paymentMode &&
-        o.order.amountPaise === state.config.pricePaise
-    );
-    if (reusable) return applyOrderPayload(reusable);
-
-    await createNewOrder();
-  }
-
   async function refreshOrderStatus(silent) {
-    if (!state.user || !state.order) return;
+    if (!state.order || !state.orderAccessKey) return;
     if (!silent) {
       el.checkStatusBtn.disabled = true;
       el.checkStatusBtn.textContent = 'Checking...';
       showAlert('');
     }
     try {
-      const payload = await apiFetch(`/api/orders/${encodeURIComponent(state.order.id)}/status`);
+      const payload = await apiFetch(
+        `/api/orders/${encodeURIComponent(state.order.id)}/status`,
+        { headers: { 'X-Order-Key': state.orderAccessKey } }
+      );
       applyOrderPayload(payload);
       if (state.order.status === 'pending_verification') {
         el.pollHint.textContent = `Last checked at ${new Date().toLocaleTimeString('en-IN')}. Auto-checking every 5s...`;
       }
     } catch (err) {
-      if (err.status === 401) {
+      if (err.status === 404 || err.status === 403 || err.status === 401) {
         stopPolling();
-        state.user = null;
+        clearSession();
         state.order = null;
-        state.orders = [];
-        state.access = null;
-        renderState();
-        showAlert('Your session expired. Please sign in again.', 'warning');
+        state.orderAccessKey = null;
+        if (!silent) {
+          showAlert('Your previous order session expired. Starting a fresh order...', 'warning');
+          await createNewOrder();
+        }
       } else if (!silent) {
         showAlert(err.message, 'error');
       }
@@ -466,15 +403,14 @@
     }, 1800);
   }
 
-  function switchAuthTab(mode) {
-    const isSignIn = mode === 'signin';
-    el.tabSignIn.classList.toggle('active', isSignIn);
-    el.tabSignIn.setAttribute('aria-selected', String(isSignIn));
-    el.tabSignUp.classList.toggle('active', !isSignIn);
-    el.tabSignUp.setAttribute('aria-selected', String(!isSignIn));
-    el.userLoginForm.classList.toggle('hidden', !isSignIn);
-    el.userRegisterForm.classList.toggle('hidden', isSignIn);
-    showAlert('');
+  function buildRecoveryUrl() {
+    if (!state.order || !state.orderAccessKey) return window.location.href;
+    const base = window.location.origin + window.location.pathname;
+    const params = new URLSearchParams({
+      order: state.order.id,
+      key: state.orderAccessKey,
+    });
+    return `${base}#${params.toString()}`;
   }
 
   function loadRazorpayScript() {
@@ -492,7 +428,7 @@
   }
 
   async function handleRazorpayClick() {
-    if (!state.razorpay || !state.order) return;
+    if (!state.razorpay || !state.order || !state.orderAccessKey) return;
     showAlert('');
     el.payWithRazorpayBtn.disabled = true;
     el.payWithRazorpayBtn.textContent = 'Opening Checkout...';
@@ -512,7 +448,10 @@
           try {
             const verified = await apiFetch('/api/gateway/verify', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Order-Key': state.orderAccessKey,
+              },
               body: JSON.stringify({
                 orderId: state.order.id,
                 razorpay_order_id: response.razorpay_order_id,
@@ -582,80 +521,12 @@
       copyText(state.config ? state.config.upiId : el.upiIdDisplay.textContent, el.copyUpiBtn, 'Copy ID', 'Copied!');
     });
 
-    el.tabSignIn.addEventListener('click', () => switchAuthTab('signin'));
-    el.tabSignUp.addEventListener('click', () => switchAuthTab('signup'));
-
-    el.userLoginForm.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      showAlert('');
-      el.loginSubmitBtn.disabled = true;
-      el.loginSubmitBtn.textContent = 'Signing in...';
-      try {
-        const res = await apiFetch('/api/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            email: el.loginEmailInput.value.trim(),
-            password: el.loginPasswordInput.value,
-          }),
-        });
-        state.user = res.user;
-        el.loginPasswordInput.value = '';
-        await loadUserOrdersAndSelect();
-      } catch (err) {
-        showAlert(err.message, 'error');
-      } finally {
-        el.loginSubmitBtn.disabled = false;
-        el.loginSubmitBtn.textContent = 'Sign In to Continue';
-      }
+    el.copyRecoveryBtnPending.addEventListener('click', () => {
+      copyText(buildRecoveryUrl(), el.copyRecoveryBtnPending, 'Copy Link', 'Copied!');
     });
 
-    el.userRegisterForm.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      showAlert('');
-      el.registerSubmitBtn.disabled = true;
-      el.registerSubmitBtn.textContent = 'Creating account...';
-      try {
-        const res = await apiFetch('/api/auth/register', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: el.registerNameInput.value.trim(),
-            email: el.registerEmailInput.value.trim(),
-            password: el.registerPasswordInput.value,
-          }),
-        });
-        state.user = res.user;
-        el.registerPasswordInput.value = '';
-        await loadUserOrdersAndSelect();
-      } catch (err) {
-        showAlert(err.message, 'error');
-      } finally {
-        el.registerSubmitBtn.disabled = false;
-        el.registerSubmitBtn.textContent = 'Create Account & Continue';
-      }
-    });
-
-    el.userLogoutBtn.addEventListener('click', async () => {
-      stopPolling();
-      try {
-        await apiFetch('/api/auth/logout', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
-        });
-      } catch {
-        // Clear client view even if network request fails
-      }
-      state.user = null;
-      state.orders = [];
-      state.order = null;
-      state.access = null;
-      state.upiUri = '';
-      state.loadedAccessToken = null;
-      if (state.viewer) state.viewer.clear();
-      showAlert('');
-      renderState();
+    el.copyRecoveryBtnPaid.addEventListener('click', () => {
+      copyText(buildRecoveryUrl(), el.copyRecoveryBtnPaid, 'Copy Access Link', 'Copied!');
     });
 
     el.checkStatusBtn.addEventListener('click', () => refreshOrderStatus(false));
@@ -666,7 +537,12 @@
     });
 
     el.startNewOrderBtn.addEventListener('click', async () => {
+      if (state.order && state.order.status === 'paid') {
+        const ok = window.confirm('Start a new order? Make sure you saved your access link first.');
+        if (!ok) return;
+      }
       stopPolling();
+      clearSession();
       state.access = null;
       state.razorpay = null;
       state.loadedAccessToken = null;
@@ -680,7 +556,7 @@
 
     el.utrForm.addEventListener('submit', async (event) => {
       event.preventDefault();
-      if (!state.user || !state.order) return;
+      if (!state.order || !state.orderAccessKey) return;
       showAlert('');
 
       const utr = el.utrInput.value.replace(/\s+/g, '');
@@ -697,8 +573,15 @@
           `/api/orders/${encodeURIComponent(state.order.id)}/submit-utr`,
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ utr }),
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Order-Key': state.orderAccessKey,
+            },
+            body: JSON.stringify({
+              utr,
+              email: el.buyerEmailInput.value.trim(),
+              buyerName: el.buyerNameInput.value.trim(),
+            }),
           }
         );
         el.utrInput.value = '';
@@ -714,16 +597,34 @@
     el.payWithRazorpayBtn.addEventListener('click', handleRazorpayClick);
 
     try {
-      const [cfg, me] = await Promise.all([apiFetch('/api/config'), apiFetch('/api/auth/me')]);
-      state.config = cfg;
-      state.user = me.user || null;
-      applyConfigToUi(cfg);
+      state.config = await apiFetch('/api/config');
+      applyConfigToUi(state.config);
 
-      if (state.user) {
-        await loadUserOrdersAndSelect();
-      } else {
-        renderState();
+      const saved = loadSession();
+      if (saved) {
+        try {
+          const existing = await apiFetch(
+            `/api/orders/${encodeURIComponent(saved.orderId)}/status`,
+            { headers: { 'X-Order-Key': saved.orderAccessKey } }
+          );
+          if (existing && existing.order) {
+            const isStaleUnpaid =
+              existing.order.status === 'created' &&
+              (existing.order.paymentMode !== state.config.paymentMode ||
+                existing.order.amountPaise !== state.config.pricePaise);
+            if (!isStaleUnpaid) {
+              state.orderAccessKey = saved.orderAccessKey;
+              applyOrderPayload(existing);
+              return;
+            }
+            clearSession();
+          }
+        } catch {
+          clearSession();
+        }
       }
+
+      await createNewOrder();
     } catch (err) {
       el.orderIdDisplay.textContent = 'Unavailable';
       showAlert(err.message || 'Unable to connect to payment backend.', 'error');

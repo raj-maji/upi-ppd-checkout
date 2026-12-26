@@ -52,10 +52,10 @@ This repo already includes [`render.yaml`](./render.yaml).
 4. Render reads `render.yaml` automatically and sets:
    - `NODE_ENV=production`, `HOST=0.0.0.0`, `TRUST_PROXY=true`
    - `TOKEN_SECRET` (fresh random secret generated automatically)
-   - `ADMIN_PASSWORD` (and optional `ADMIN_EMAIL`) — type your chosen password (8+ chars) when prompted
+   - `ADMIN_EMAIL` (`majiyuvaraj@gmail.com`) and `ADMIN_PASSWORD` — type your chosen password (8+ chars) when prompted
    - Health check at `/healthz`
 5. Click **Apply**.
-6. Once live, open `https://your-app.onrender.com/admin`, sign in once with your `ADMIN_PASSWORD`, and leave **Keep me signed in for 30 days** checked so `/admin` opens directly afterward!
+6. Once live, open `https://your-app.onrender.com/admin`, sign in once with `majiyuvaraj@gmail.com` and your `ADMIN_PASSWORD`, and leave **Keep me signed in for 30 days** checked so `/admin` opens directly afterward!
 
 > **Important about storage on Render:**
 > The free tier uses an **ephemeral filesystem** (orders in `data/orders.json` reset when the service sleeps/redeploys). For real paid orders:

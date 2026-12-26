@@ -28,11 +28,7 @@
           </svg>
           Server-Verified
         </span>
-        <span id="userHeaderChip" class="user-chip hidden">
-          <span id="userHeaderName">Account</span>
-          <button type="button" id="userLogoutBtn" class="small-link-btn">Sign Out</button>
-        </span>
-        <a href="/admin" class="header-link">Admin</a>
+        <a href="/admin" class="header-link">Admin Login</a>
       </div>
     </div>
   </header>
@@ -140,13 +136,11 @@
           <span class="mono">private/content.pdf</span> to deliver it automatically.
         </div>
 
-        <div id="myOrdersStrip" class="my-orders-strip hidden" aria-label="Your orders"></div>
-
-        <!-- STATE 1A: Manual UPI Payment View (QR & UPI ID ALWAYS visible on first visit) -->
+        <!-- STATE 1A: Manual UPI Payment View (No user login required) -->
         <div id="manualPayPanel">
           <h2 class="panel-title">Scan QR or Pay with UPI ID</h2>
           <p class="panel-subtitle">
-            Complete the <strong class="tabular" id="manualAmountInline">₹199</strong> payment using any UPI app, then sign in and submit your 12-digit UTR number to verify.
+            Complete the <strong class="tabular" id="manualAmountInline">₹199</strong> payment using any UPI app, then enter your 12-digit UTR number below for admin verification.
           </p>
 
           <div class="qr-showcase">
@@ -187,88 +181,68 @@
 
           <hr class="divider" />
 
-          <!-- Formal User Sign-In / Sign-Up Gate (required to submit UTR & unlock PPD) -->
-          <div id="userAuthGate" class="auth-gate">
-            <h3 class="panel-title">User Sign In Required</h3>
-            <p class="panel-subtitle">
-              Sign in or create an account so your payment order and approved PPD stay securely tied to you on any device.
-            </p>
+          <h3 class="panel-title">Confirm Your Payment</h3>
+          <p class="panel-subtitle">
+            After paying, enter the 12-digit UPI Reference / UTR number shown on your payment receipt.
+          </p>
 
-            <div class="auth-tabs" role="tablist" aria-label="User authentication">
-              <button type="button" class="auth-tab active" id="tabSignIn" role="tab" aria-selected="true">Sign In</button>
-              <button type="button" class="auth-tab" id="tabSignUp" role="tab" aria-selected="false">Create Account</button>
+          <div id="rejectedBanner" class="alert alert-error hidden" role="alert"></div>
+
+          <form id="utrForm" class="form-stack" novalidate>
+            <div class="field">
+              <label for="utrInput">12-Digit UTR / UPI Reference Number</label>
+              <input
+                id="utrInput"
+                name="utr"
+                type="text"
+                inputmode="numeric"
+                autocomplete="off"
+                maxlength="14"
+                placeholder="e.g. 436128904512"
+                class="mono"
+                required
+              />
+              <p class="field-hint">
+                In GPay/PhonePe/Paytm/Navi, open the completed payment receipt to copy the 12-digit UTR / Ref ID.
+              </p>
             </div>
 
-            <form id="userLoginForm" class="form-stack" novalidate>
-              <div class="field">
-                <label for="loginEmailInput">Email Address</label>
-                <input id="loginEmailInput" type="email" autocomplete="email" maxlength="254" placeholder="you@example.com" required />
-              </div>
-              <div class="field">
-                <label for="loginPasswordInput">Password</label>
-                <input id="loginPasswordInput" type="password" autocomplete="current-password" minlength="8" maxlength="128" placeholder="Enter your password" required />
-              </div>
-              <button type="submit" class="btn btn-primary btn-block" id="loginSubmitBtn">Sign In to Continue</button>
-            </form>
-
-            <form id="userRegisterForm" class="form-stack hidden" novalidate>
-              <div class="field">
-                <label for="registerNameInput">Full Name</label>
-                <input id="registerNameInput" type="text" autocomplete="name" maxlength="80" placeholder="Your full name" required />
-              </div>
-              <div class="field">
-                <label for="registerEmailInput">Email Address</label>
-                <input id="registerEmailInput" type="email" autocomplete="email" maxlength="254" placeholder="you@example.com" required />
-              </div>
-              <div class="field">
-                <label for="registerPasswordInput">Password</label>
-                <input id="registerPasswordInput" type="password" autocomplete="new-password" minlength="8" maxlength="128" placeholder="Minimum 8 characters" required />
-              </div>
-              <button type="submit" class="btn btn-primary btn-block" id="registerSubmitBtn">Create Account &amp; Continue</button>
-            </form>
-          </div>
-
-          <!-- UTR Confirmation (shown only when user is signed in) -->
-          <div id="utrSection" class="hidden">
-            <h3 class="panel-title">Confirm Your Payment</h3>
-            <p class="panel-subtitle">
-              After paying, enter the 12-digit UPI Reference / UTR number shown on your payment receipt.
-            </p>
-
-            <div class="signed-in-bar">
-              <span>Signed in as <strong id="signedInEmail">-</strong></span>
+            <div class="field">
+              <label for="buyerEmailInput">
+                Email Address <span class="label-optional">(optional)</span>
+              </label>
+              <input
+                id="buyerEmailInput"
+                name="email"
+                type="email"
+                autocomplete="email"
+                maxlength="254"
+                placeholder="you@example.com"
+              />
             </div>
 
-            <div id="rejectedBanner" class="alert alert-error hidden" role="alert"></div>
+            <div class="field">
+              <label for="buyerNameInput">
+                Your Name <span class="label-optional">(optional)</span>
+              </label>
+              <input
+                id="buyerNameInput"
+                name="buyerName"
+                type="text"
+                autocomplete="name"
+                maxlength="80"
+                placeholder="Full name"
+              />
+            </div>
 
-            <form id="utrForm" class="form-stack" novalidate>
-              <div class="field">
-                <label for="utrInput">12-Digit UTR / UPI Reference Number</label>
-                <input
-                  id="utrInput"
-                  name="utr"
-                  type="text"
-                  inputmode="numeric"
-                  autocomplete="off"
-                  maxlength="14"
-                  placeholder="e.g. 436128904512"
-                  class="mono"
-                  required
-                />
-                <p class="field-hint">
-                  In GPay/PhonePe/Paytm/Navi, open the completed payment receipt to copy the 12-digit UTR / Ref ID.
-                </p>
-              </div>
+            <button type="submit" class="btn btn-primary btn-block" id="submitUtrBtn">
+              Submit Payment for Verification
+            </button>
+          </form>
 
-              <button type="submit" class="btn btn-primary btn-block" id="submitUtrBtn">
-                Submit Payment for Verification
-              </button>
-            </form>
-
-            <p class="field-hint">
-              Personal UPI IDs do not send automatic bank webhooks. Content unlocks once the payment is approved by the admin.
-            </p>
-          </div>
+          <p class="field-hint">
+            Personal UPI IDs do not send automatic bank webhooks. The view-only document unlocks automatically once the admin approves your payment.
+          </p>
         </div>
 
         <!-- STATE 1B: Razorpay Automated Gateway View -->
@@ -347,7 +321,10 @@
             </button>
           </div>
           <p class="field-hint" id="pollHint">Auto-checking server status...</p>
-          <p class="field-hint">You can close this tab anytime — sign in with your account on any device to view your status and unlocked PPD.</p>
+          <div class="recovery-bar">
+            <span>Closing this tab? Save your private link to check back later.</span>
+            <button type="button" class="btn btn-secondary btn-sm" id="copyRecoveryBtnPending">Copy Link</button>
+          </div>
         </div>
 
         <!-- STATE 3: Unlocked View-Only Protected Reader -->
@@ -388,6 +365,9 @@
             <div class="protection-actions">
               <button type="button" class="btn btn-secondary btn-sm" id="refreshAccessBtn">
                 Refresh View
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" id="copyRecoveryBtnPaid">
+                Copy Access Link
               </button>
             </div>
           </div>
