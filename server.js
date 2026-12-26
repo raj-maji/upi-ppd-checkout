@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 
+const crypto = require('node:crypto');
 const config = require('./lib/config');
 const OrderStore = require('./lib/store');
 const {
@@ -12,6 +13,15 @@ const {
   safeEqualString,
   generateOrderId,
   generateOrderAccessKey,
+  generateUserId,
+  hashPassword,
+  verifyPassword,
+  signSessionToken,
+  verifySessionToken,
+  parseCookies,
+  buildSetCookie,
+  buildClearCookie,
+  isSafeCsrfRequest,
   signAccessToken,
   verifyAccessToken,
   resolveSafeStaticPath,
@@ -83,16 +93,23 @@ const MIME_TYPES = Object.freeze({
 });
 
 const ORDER_ID_REGEX = /^PPD-\d{8}-[A-F0-9]{8}$/;
+const USER_COOKIE_NAME = 'ppd_user_session';
+const ADMIN_COOKIE_NAME = 'ppd_admin_session';
 
 const store = new OrderStore(config.ordersFile);
+let dummyPasswordHash = '';
 
 const orderCreateLimiter = new RateLimiter({ windowMs: 15 * 60 * 1000, max: 25 });
+const authRegisterLimiter = new RateLimiter({ windowMs: 15 * 60 * 1000, max: 12 });
+const authLoginLimiter = new RateLimiter({ windowMs: 15 * 60 * 1000, max: 25 });
 const utrSubmitLimiter = new RateLimiter({ windowMs: 15 * 60 * 1000, max: 20 });
 const gatewayVerifyLimiter = new RateLimiter({ windowMs: 15 * 60 * 1000, max: 20 });
 const statusLimiter = new RateLimiter({ windowMs: 5 * 60 * 1000, max: 180 });
 const qrLimiter = new RateLimiter({ windowMs: 5 * 60 * 1000, max: 60 });
 const adminAuthFailTracker = new Map();
+const userAuthFailTracker = new Map();
 let lastAdminSweep = Date.now();
+let lastUserSweep = Date.now();
 
 function getClientIp(req) {
   if (config.trustProxy) {
@@ -137,6 +154,88 @@ function recordAdminFailure(ip) {
 
 function clearAdminFailures(ip) {
   adminAuthFailTracker.delete(ip);
+}
+
+function checkUserFailuresBlocked(ip) {
+  const entry = userAuthFailTracker.get(ip);
+  if (!entry) return null;
+  if (entry.resetAt <= Date.now()) {
+    userAuthFailTracker.delete(ip);
+    return null;
+  }
+  if (entry.count >= 12) {
+    return Math.max(1, Math.ceil((entry.resetAt - Date.now()) / 1000));
+  }
+  return null;
+}
+
+function recordUserFailure(ip) {
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  if (now - lastUserSweep >= windowMs || userAuthFailTracker.size > 5000) {
+    lastUserSweep = now;
+    for (const [k, v] of userAuthFailTracker.entries()) {
+      if (v.resetAt <= now) userAuthFailTracker.delete(k);
+    }
+  }
+  let entry = userAuthFailTracker.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    entry = { count: 0, resetAt: now + windowMs };
+    userAuthFailTracker.set(ip, entry);
+  }
+  entry.count += 1;
+}
+
+function clearUserFailures(ip) {
+  userAuthFailTracker.delete(ip);
+}
+
+function sanitizeUser(user) {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    createdAt: user.createdAt,
+  };
+}
+
+async function getAuthenticatedUser(req) {
+  const cookies = parseCookies(req);
+  const rawToken = cookies[USER_COOKIE_NAME];
+  if (!rawToken) return null;
+  const payload = verifySessionToken({
+    domain: 'user_session',
+    token: rawToken,
+    secret: config.tokenSecret,
+  });
+  if (!payload || payload.role !== 'user' || typeof payload.uid !== 'string') return null;
+  const user = await store.getUserById(payload.uid);
+  if (!user) return null;
+  if ((user.sessionVersion || 1) !== payload.ver) return null;
+  return user;
+}
+
+function getAuthenticatedAdminSession(req) {
+  if (!config.adminEnabled) return null;
+  const cookies = parseCookies(req);
+  const rawToken = cookies[ADMIN_COOKIE_NAME];
+  if (!rawToken) return null;
+  const payload = verifySessionToken({
+    domain: 'admin_session',
+    token: rawToken,
+    secret: config.tokenSecret,
+  });
+  if (!payload || payload.role !== 'admin' || typeof payload.ver !== 'string') return null;
+  if (!safeEqualString(payload.ver, config.adminSessionFingerprint)) return null;
+  return payload;
+}
+
+function requireSafeCsrf(req, res) {
+  if (!isSafeCsrfRequest(req)) {
+    sendJson(res, 403, { error: 'Cross-site request blocked.' });
+    return false;
+  }
+  return true;
 }
 
 function setSecurityHeaders(res, { isContent = false } = {}) {
@@ -363,50 +462,78 @@ async function requireOrderAccess(req, res, orderId) {
     sendJson(res, 400, { error: 'Invalid order ID format.' });
     return null;
   }
-  const providedKey = String(req.headers['x-order-key'] || '').trim();
-  if (!providedKey || providedKey.length < 16) {
-    sendJson(res, 401, { error: 'Missing order access key.' });
-    return null;
-  }
   const order = await store.getOrder(orderId);
   if (!order) {
     sendJson(res, 404, { error: 'Order not found.' });
     return null;
   }
-  const providedHash = sha256Hex(providedKey);
-  if (!safeEqualString(providedHash, order.accessKeyHash)) {
+
+  const user = await getAuthenticatedUser(req);
+  if (user && order.userId && order.userId === user.id) {
+    return order;
+  }
+
+  const providedKey = String(req.headers['x-order-key'] || '').trim();
+  if (providedKey && providedKey.length >= 16) {
+    const providedHash = sha256Hex(providedKey);
+    if (safeEqualString(providedHash, order.accessKeyHash)) {
+      return order;
+    }
     sendJson(res, 403, { error: 'Invalid order access key.' });
     return null;
   }
-  return order;
+
+  if (user && order.userId && order.userId !== user.id) {
+    sendJson(res, 403, { error: 'You do not have access to this order.' });
+    return null;
+  }
+
+  sendJson(res, 401, { error: 'Please sign in to access this order.' });
+  return null;
 }
 
 function requireAdmin(req, res) {
   if (!config.adminEnabled) {
     sendJson(res, 503, {
-      error: 'Admin verification is disabled. Set ADMIN_API_KEY (at least 16 characters) in .env.',
+      error: 'Admin login is disabled. Set ADMIN_PASSWORD (8+ chars) in your .env or host Environment tab.',
     });
     return false;
   }
-  const ip = getClientIp(req);
-  const blockedFor = checkAdminFailuresBlocked(ip);
-  if (blockedFor !== null) {
-    sendJson(
-      res,
-      429,
-      { error: 'Too many failed admin authentication attempts. Try again later.' },
-      { 'Retry-After': String(blockedFor) }
-    );
-    return false;
+
+  // 1. Check 30-day HttpOnly admin session cookie (preferred)
+  const session = getAuthenticatedAdminSession(req);
+  if (session) {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !requireSafeCsrf(req, res)) {
+      return false;
+    }
+    return true;
   }
+
+  // 2. Optional legacy header fallback (if ADMIN_API_KEY is configured)
   const providedKey = String(req.headers['x-admin-key'] || '').trim();
-  if (!providedKey || !safeEqualString(providedKey, config.adminApiKey)) {
+  if (providedKey) {
+    const ip = getClientIp(req);
+    const blockedFor = checkAdminFailuresBlocked(ip);
+    if (blockedFor !== null) {
+      sendJson(
+        res,
+        429,
+        { error: 'Too many failed admin authentication attempts. Try again later.' },
+        { 'Retry-After': String(blockedFor) }
+      );
+      return false;
+    }
+    if (config.adminKeyConfigured && safeEqualString(providedKey, config.adminApiKey)) {
+      clearAdminFailures(ip);
+      return true;
+    }
     recordAdminFailure(ip);
-    sendJson(res, 401, { error: 'Invalid admin API key.' });
+    sendJson(res, 401, { error: 'Invalid admin credentials.' });
     return false;
   }
-  clearAdminFailures(ip);
-  return true;
+
+  sendJson(res, 401, { error: 'Admin sign-in required.' });
+  return false;
 }
 
 function buildOrderStatusPayload(order) {
@@ -462,9 +589,14 @@ async function handleGetConfig(req, res) {
   });
 }
 
-async function handleCreateOrder(req, res) {
-  const ip = getClientIp(req);
-  const rl = orderCreateLimiter.consume(ip);
+async function handleAuthMe(req, res) {
+  const user = await getAuthenticatedUser(req);
+  sendJson(res, 200, { user: user ? sanitizeUser(user) : null });
+}
+
+async function handleAuthRegister(req, res) {
+  if (!requireSafeCsrf(req, res)) return;
+  const rl = authRegisterLimiter.consume(getClientIp(req));
   if (!rl.allowed) return sendRateLimited(res, rl.retryAfterSeconds);
 
   let body;
@@ -474,11 +606,286 @@ async function handleCreateOrder(req, res) {
     return sendJson(res, err.statusCode || 400, { error: err.message });
   }
 
-  const buyerName = sanitizeShortText(body.buyerName, 80);
-  const emailRaw = sanitizeShortText(body.email, 254).toLowerCase();
-  if (emailRaw && !isValidEmail(emailRaw)) {
+  const name = sanitizeShortText(body.name, 80);
+  const email = sanitizeShortText(body.email, 254).toLowerCase();
+  const password = String(body.password || '');
+
+  if (name.length < 2) {
+    return sendJson(res, 400, { error: 'Please enter your full name (at least 2 characters).' });
+  }
+  if (!isValidEmail(email)) {
     return sendJson(res, 400, { error: 'Please enter a valid email address.' });
   }
+  if (password.length < 8 || password.length > 128) {
+    return sendJson(res, 400, { error: 'Password must be between 8 and 128 characters.' });
+  }
+
+  const passwordHash = await hashPassword(password);
+  let user;
+  try {
+    user = await store.createUser({
+      id: generateUserId(),
+      name,
+      email,
+      passwordHash,
+      sessionVersion: 1,
+      createdAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    if (err.code === 'EMAIL_EXISTS') {
+      return sendJson(res, 409, { error: 'An account with this email already exists. Please sign in.' });
+    }
+    throw err;
+  }
+
+  const token = signSessionToken({
+    domain: 'user_session',
+    payload: { role: 'user', uid: user.id, ver: user.sessionVersion },
+    secret: config.tokenSecret,
+    ttlSeconds: config.userCookieTtlSeconds,
+  });
+
+  sendJson(
+    res,
+    201,
+    { user: sanitizeUser(user) },
+    {
+      'Set-Cookie': buildSetCookie({
+        name: USER_COOKIE_NAME,
+        value: token,
+        maxAgeSeconds: config.userCookieTtlSeconds,
+        sameSite: 'Lax',
+        secure: config.isProduction,
+      }),
+    }
+  );
+}
+
+async function handleAuthLogin(req, res) {
+  if (!requireSafeCsrf(req, res)) return;
+  const ip = getClientIp(req);
+  const rl = authLoginLimiter.consume(ip);
+  if (!rl.allowed) return sendRateLimited(res, rl.retryAfterSeconds);
+
+  const blockedFor = checkUserFailuresBlocked(ip);
+  if (blockedFor !== null) {
+    return sendJson(
+      res,
+      429,
+      { error: 'Too many failed sign-in attempts. Please wait a few minutes.' },
+      { 'Retry-After': String(blockedFor) }
+    );
+  }
+
+  let body;
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, err.statusCode || 400, { error: err.message });
+  }
+
+  const email = sanitizeShortText(body.email, 254).toLowerCase();
+  const password = String(body.password || '');
+  if (!email || !password) {
+    return sendJson(res, 400, { error: 'Please enter both email and password.' });
+  }
+
+  const user = await store.getUserByEmail(email);
+  const validPassword = user
+    ? await verifyPassword(password, user.passwordHash)
+    : await verifyPassword(password, dummyPasswordHash);
+
+  if (!user || !validPassword) {
+    recordUserFailure(ip);
+    return sendJson(res, 401, { error: 'Invalid email or password.' });
+  }
+
+  clearUserFailures(ip);
+  const token = signSessionToken({
+    domain: 'user_session',
+    payload: { role: 'user', uid: user.id, ver: user.sessionVersion || 1 },
+    secret: config.tokenSecret,
+    ttlSeconds: config.userCookieTtlSeconds,
+  });
+
+  sendJson(
+    res,
+    200,
+    { user: sanitizeUser(user) },
+    {
+      'Set-Cookie': buildSetCookie({
+        name: USER_COOKIE_NAME,
+        value: token,
+        maxAgeSeconds: config.userCookieTtlSeconds,
+        sameSite: 'Lax',
+        secure: config.isProduction,
+      }),
+    }
+  );
+}
+
+async function handleAuthLogout(req, res) {
+  if (!requireSafeCsrf(req, res)) return;
+  sendJson(
+    res,
+    200,
+    { ok: true },
+    {
+      'Set-Cookie': buildClearCookie({
+        name: USER_COOKIE_NAME,
+        sameSite: 'Lax',
+        secure: config.isProduction,
+      }),
+    }
+  );
+}
+
+async function handleMyOrders(req, res) {
+  const user = await getAuthenticatedUser(req);
+  if (!user) {
+    return sendJson(res, 401, { error: 'Please sign in to view your orders.' });
+  }
+  const orders = await store.listOrdersByUserId(user.id);
+  sendJson(res, 200, {
+    orders: orders.map((order) => buildOrderStatusPayload(order)),
+  });
+}
+
+async function handleAdminSession(req, res) {
+  const session = getAuthenticatedAdminSession(req);
+  sendJson(res, 200, {
+    authenticated: Boolean(session),
+    configured: config.adminEnabled,
+    requiresEmail: config.adminRequiresEmail,
+    usesPassword: config.adminPasswordConfigured,
+    usesApiKeyFallback: !config.adminPasswordConfigured && config.adminKeyConfigured,
+    email: session ? session.sub : undefined,
+  });
+}
+
+async function handleAdminLogin(req, res) {
+  if (!requireSafeCsrf(req, res)) return;
+  if (!config.adminEnabled) {
+    return sendJson(res, 503, {
+      error: 'Admin login is disabled. Set ADMIN_PASSWORD (8+ chars) in your .env or host Environment tab.',
+    });
+  }
+
+  const ip = getClientIp(req);
+  const blockedFor = checkAdminFailuresBlocked(ip);
+  if (blockedFor !== null) {
+    return sendJson(
+      res,
+      429,
+      { error: 'Too many failed admin login attempts. Try again later.' },
+      { 'Retry-After': String(blockedFor) }
+    );
+  }
+
+  let body;
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, err.statusCode || 400, { error: err.message });
+  }
+
+  const email = sanitizeShortText(body.email, 254).toLowerCase();
+  const password = String(body.password || '');
+  const rememberMe = body.rememberMe !== false;
+
+  if (!password) {
+    return sendJson(res, 400, { error: 'Please enter your admin password.' });
+  }
+
+  let emailOk = true;
+  if (config.adminRequiresEmail) {
+    emailOk = Boolean(email) && safeEqualString(email, config.adminEmail);
+  }
+
+  let passwordOk = false;
+  if (config.adminPasswordHash.startsWith('scrypt$')) {
+    passwordOk = await verifyPassword(password, config.adminPasswordHash);
+  } else if (config.adminPassword.length >= 8) {
+    passwordOk = safeEqualString(password, config.adminPassword);
+  } else if (config.adminKeyConfigured) {
+    passwordOk = safeEqualString(password, config.adminApiKey);
+  }
+
+  if (!emailOk || !passwordOk) {
+    recordAdminFailure(ip);
+    return sendJson(res, 401, { error: 'Invalid admin credentials.' });
+  }
+
+  clearAdminFailures(ip);
+  const ttlSeconds = rememberMe ? config.adminCookieTtlSeconds : 12 * 60 * 60;
+  const token = signSessionToken({
+    domain: 'admin_session',
+    payload: {
+      role: 'admin',
+      sub: config.adminEmail || 'admin',
+      ver: config.adminSessionFingerprint,
+    },
+    secret: config.tokenSecret,
+    ttlSeconds,
+  });
+
+  sendJson(
+    res,
+    200,
+    {
+      authenticated: true,
+      email: config.adminEmail || 'admin',
+      rememberedDays: rememberMe ? Math.round(ttlSeconds / 86400) : 0,
+    },
+    {
+      'Set-Cookie': buildSetCookie({
+        name: ADMIN_COOKIE_NAME,
+        value: token,
+        maxAgeSeconds: rememberMe ? ttlSeconds : undefined,
+        sameSite: 'Strict',
+        secure: config.isProduction,
+      }),
+    }
+  );
+}
+
+async function handleAdminLogout(req, res) {
+  if (!requireSafeCsrf(req, res)) return;
+  sendJson(
+    res,
+    200,
+    { ok: true },
+    {
+      'Set-Cookie': buildClearCookie({
+        name: ADMIN_COOKIE_NAME,
+        sameSite: 'Strict',
+        secure: config.isProduction,
+      }),
+    }
+  );
+}
+
+async function handleCreateOrder(req, res) {
+  if (!requireSafeCsrf(req, res)) return;
+  const ip = getClientIp(req);
+  const rl = orderCreateLimiter.consume(ip);
+  if (!rl.allowed) return sendRateLimited(res, rl.retryAfterSeconds);
+
+  const user = await getAuthenticatedUser(req);
+  if (!user) {
+    return sendJson(res, 401, {
+      error: 'Please sign in or create an account before creating an order.',
+    });
+  }
+
+  try {
+    await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, err.statusCode || 400, { error: err.message });
+  }
+
+  const buyerName = user.name;
+  const emailRaw = user.email;
 
   if (config.paymentMode === 'razorpay' && !config.razorpayConfigured) {
     return sendJson(res, 503, {
@@ -515,6 +922,7 @@ async function handleCreateOrder(req, res) {
 
   const order = {
     id: orderId,
+    userId: user.id,
     accessKeyHash: sha256Hex(orderAccessKey),
     status: 'created',
     paymentMode: config.paymentMode,
@@ -597,6 +1005,7 @@ async function handleGetOrderQrSvg(req, res, orderId) {
 }
 
 async function handleSubmitUtr(req, res, orderId) {
+  if (!requireSafeCsrf(req, res)) return;
   const rl = utrSubmitLimiter.consume(getClientIp(req));
   if (!rl.allowed) return sendRateLimited(res, rl.retryAfterSeconds);
 
@@ -621,8 +1030,16 @@ async function handleSubmitUtr(req, res, orderId) {
     });
   }
 
-  const buyerName = body.buyerName !== undefined ? sanitizeShortText(body.buyerName, 80) : existing.buyerName;
-  const emailRaw = body.email !== undefined ? sanitizeShortText(body.email, 254).toLowerCase() : existing.email;
+  const buyerName = existing.userId
+    ? existing.buyerName
+    : body.buyerName !== undefined
+      ? sanitizeShortText(body.buyerName, 80)
+      : existing.buyerName;
+  const emailRaw = existing.userId
+    ? existing.email
+    : body.email !== undefined
+      ? sanitizeShortText(body.email, 254).toLowerCase()
+      : existing.email;
   if (emailRaw && !isValidEmail(emailRaw)) {
     return sendJson(res, 400, { error: 'Please enter a valid email address.' });
   }
@@ -683,6 +1100,7 @@ async function handleSubmitUtr(req, res, orderId) {
 }
 
 async function handleGatewayVerify(req, res) {
+  if (!requireSafeCsrf(req, res)) return;
   const rl = gatewayVerifyLimiter.consume(getClientIp(req));
   if (!rl.allowed) return sendRateLimited(res, rl.retryAfterSeconds);
 
@@ -1249,6 +1667,21 @@ async function handleRequest(req, res) {
     if (pathname === '/api/config' && method === 'GET') {
       return await handleGetConfig(req, res);
     }
+    if (pathname === '/api/auth/me' && method === 'GET') {
+      return await handleAuthMe(req, res);
+    }
+    if (pathname === '/api/auth/register' && method === 'POST') {
+      return await handleAuthRegister(req, res);
+    }
+    if (pathname === '/api/auth/login' && method === 'POST') {
+      return await handleAuthLogin(req, res);
+    }
+    if (pathname === '/api/auth/logout' && method === 'POST') {
+      return await handleAuthLogout(req, res);
+    }
+    if (pathname === '/api/my/orders' && method === 'GET') {
+      return await handleMyOrders(req, res);
+    }
     if (pathname === '/api/orders' && method === 'POST') {
       return await handleCreateOrder(req, res);
     }
@@ -1287,6 +1720,15 @@ async function handleRequest(req, res) {
       return await handleServePdfJsAsset(req, res, pathname);
     }
 
+    if (pathname === '/api/admin/session' && method === 'GET') {
+      return await handleAdminSession(req, res);
+    }
+    if (pathname === '/api/admin/login' && method === 'POST') {
+      return await handleAdminLogin(req, res);
+    }
+    if (pathname === '/api/admin/logout' && method === 'POST') {
+      return await handleAdminLogout(req, res);
+    }
     if (pathname === '/api/admin/orders' && method === 'GET') {
       return await handleAdminListOrders(req, res);
     }
@@ -1320,6 +1762,7 @@ async function handleRequest(req, res) {
 
 async function start() {
   await store.init();
+  dummyPasswordHash = await hashPassword(crypto.randomBytes(32).toString('hex'));
   await fsp.mkdir(config.privateDir, { recursive: true });
   await fsp.mkdir(path.join(config.publicDir, 'assets'), { recursive: true });
 
@@ -1359,7 +1802,11 @@ async function start() {
       console.warn('  [WARN] TOKEN_SECRET not set (or <32 chars). Using ephemeral key for this run.');
     }
     if (!config.adminEnabled) {
-      console.warn('  [WARN] ADMIN_API_KEY not set (or <16 chars). /admin endpoints are disabled.');
+      console.warn('  [WARN] Set ADMIN_PASSWORD (8+ chars) in .env to enable /admin login.');
+    } else if (config.adminPasswordConfigured) {
+      console.log('  Admin Auth   : password + 30-day HttpOnly session cookie');
+    } else {
+      console.log('  Admin Auth   : ADMIN_API_KEY fallback + 30-day HttpOnly session cookie');
     }
     if (config.paymentMode === 'razorpay' && !config.razorpayConfigured) {
       console.warn('  [WARN] PAYMENT_MODE=razorpay but RAZORPAY_KEY_ID/SECRET are missing.');

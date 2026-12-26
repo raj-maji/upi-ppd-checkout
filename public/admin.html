@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Owner Verification Console — UPI PPD Checkout</title>
+  <title>Admin Console — UPI PPD Checkout</title>
   <link rel="stylesheet" href="/css/styles.css" />
 </head>
 <body>
@@ -16,7 +16,7 @@
           </svg>
         </span>
         <span>
-          <span class="brand-title">Owner Verification Console</span>
+          <span class="brand-title">Admin Console</span>
           <span class="brand-sub">Approve or reject UPI orders</span>
         </span>
       </a>
@@ -30,28 +30,42 @@
   <main class="page-shell admin-shell">
     <div id="adminAlert" class="alert alert-error hidden" role="alert"></div>
 
-    <!-- Sign-in View -->
-    <section id="loginPanel" class="card admin-login-card">
+    <!-- First-time Sign-in View (skipped automatically for 30 days once signed in) -->
+    <section id="loginPanel" class="card admin-login-card hidden">
       <h1 class="panel-title">Admin Sign In</h1>
-      <p class="panel-subtitle">
-        Enter the <span class="mono">ADMIN_API_KEY</span> configured in your server <span class="mono">.env</span> file.
-        The key is kept only in this tab's session storage.
+      <p class="panel-subtitle" id="loginSubtitle">
+        Sign in once on this device to open the dashboard directly for the next 30 days.
       </p>
 
       <form id="loginForm" class="form-stack" novalidate>
-        <div class="field">
-          <label for="adminKeyInput">Admin API Key</label>
+        <div class="field hidden" id="adminEmailField">
+          <label for="adminEmailInput">Admin Email</label>
           <input
-            id="adminKeyInput"
+            id="adminEmailInput"
+            type="email"
+            autocomplete="username"
+            placeholder="admin@example.com"
+          />
+        </div>
+
+        <div class="field">
+          <label for="adminPasswordInput" id="adminPasswordLabel">Admin Password</label>
+          <input
+            id="adminPasswordInput"
             type="password"
             autocomplete="current-password"
-            placeholder="Paste ADMIN_API_KEY"
-            class="mono"
+            placeholder="Enter admin password"
             required
           />
         </div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="rememberMeInput" checked />
+          <span>Keep me signed in directly on this device for 30 days</span>
+        </label>
+
         <button type="submit" class="btn btn-primary btn-block" id="loginBtn">
-          Unlock Console
+          Open Admin Dashboard
         </button>
       </form>
     </section>

@@ -1,21 +1,25 @@
 'use strict';
 
 (function () {
-  const SESSION_KEY = 'ppd_admin_api_key_v1';
   const REFRESH_INTERVAL_MS = 10000;
 
   const state = {
-    adminKey: '',
     orders: [],
     filter: 'pending_verification',
     timer: null,
+    requiresEmail: false,
   };
 
   const el = {
     adminAlert: document.getElementById('adminAlert'),
     loginPanel: document.getElementById('loginPanel'),
+    loginSubtitle: document.getElementById('loginSubtitle'),
     loginForm: document.getElementById('loginForm'),
-    adminKeyInput: document.getElementById('adminKeyInput'),
+    adminEmailField: document.getElementById('adminEmailField'),
+    adminEmailInput: document.getElementById('adminEmailInput'),
+    adminPasswordLabel: document.getElementById('adminPasswordLabel'),
+    adminPasswordInput: document.getElementById('adminPasswordInput'),
+    rememberMeInput: document.getElementById('rememberMeInput'),
     loginBtn: document.getElementById('loginBtn'),
     dashboardPanel: document.getElementById('dashboardPanel'),
     logoutBtn: document.getElementById('logoutBtn'),
@@ -68,11 +72,7 @@
   }
 
   async function apiFetch(url, options) {
-    const opts = Object.assign({}, options);
-    opts.headers = Object.assign(
-      { 'X-Admin-Key': state.adminKey },
-      options && options.headers ? options.headers : {}
-    );
+    const opts = Object.assign({ credentials: 'same-origin' }, options);
     const res = await fetch(url, opts);
     let data = null;
     try {
@@ -102,19 +102,13 @@
     }, REFRESH_INTERVAL_MS);
   }
 
-  function signOut(message) {
+  function showLogin(message) {
     stopAutoRefresh();
-    state.adminKey = '';
     state.orders = [];
-    try {
-      sessionStorage.removeItem(SESSION_KEY);
-    } catch {
-      // Ignore
-    }
     el.dashboardPanel.classList.add('hidden');
     el.logoutBtn.classList.add('hidden');
     el.loginPanel.classList.remove('hidden');
-    el.adminKeyInput.value = '';
+    el.adminPasswordInput.value = '';
     if (message) showAlert(message, 'error');
   }
 
@@ -170,7 +164,6 @@
       const meta = document.createElement('div');
       meta.className = 'order-row-meta';
 
-      // UTR cell with copy button
       const utrCell = document.createElement('div');
       const utrLabel = document.createElement('span');
       utrLabel.className = 'meta-label';
@@ -210,7 +203,7 @@
       meta.appendChild(
         makeMetaCell(
           'Buyer',
-          [order.buyerName, order.email].filter(Boolean).join(' · ') || 'Guest',
+          [order.buyerName, order.email].filter(Boolean).join(' · ') || 'Account User',
           false
         )
       );
@@ -277,7 +270,7 @@
         body: JSON.stringify({ note: 'Verified via bank/UPI app' }),
       });
       await loadOrders(true);
-      showAlert(`Order ${order.id} approved. The buyer now has unlocked access to the PPD.`, 'success');
+      showAlert(`Order ${order.id} approved. The buyer can now open the view-only PPD.`, 'success');
     } catch (err) {
       showAlert(err.message, 'error');
       btn.disabled = false;
@@ -325,7 +318,7 @@
       return true;
     } catch (err) {
       if (err.status === 401 || err.status === 503 || err.status === 429) {
-        signOut(err.message);
+        showLogin(err.message);
       } else {
         showAlert(err.message, 'error');
       }
@@ -335,7 +328,7 @@
     }
   }
 
-  function init() {
+  async function init() {
     el.tabs.forEach((tab) => {
       tab.addEventListener('click', () => {
         state.filter = tab.dataset.filter || 'pending_verification';
@@ -353,42 +346,80 @@
       loadOrders(false);
     });
 
-    el.logoutBtn.addEventListener('click', () => {
+    el.logoutBtn.addEventListener('click', async () => {
       showAlert('');
-      signOut('');
+      try {
+        await apiFetch('/api/admin/logout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+      } catch {
+        // Ignore network errors on sign out
+      }
+      showLogin('');
     });
 
     el.loginForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       showAlert('');
-      const key = el.adminKeyInput.value.trim();
-      if (!key) {
-        showAlert('Please enter your ADMIN_API_KEY.', 'error');
+      const password = el.adminPasswordInput.value;
+      const email = el.adminEmailInput.value.trim();
+
+      if (state.requiresEmail && !email) {
+        showAlert('Please enter your admin email.', 'error');
         return;
       }
-      el.loginBtn.disabled = true;
-      el.loginBtn.textContent = 'Checking...';
-      state.adminKey = key;
-      const ok = await loadOrders(false);
-      if (ok) {
-        try {
-          sessionStorage.setItem(SESSION_KEY, key);
-        } catch {
-          // Ignore
-        }
+      if (!password) {
+        showAlert('Please enter your admin password.', 'error');
+        return;
       }
-      el.loginBtn.disabled = false;
-      el.loginBtn.textContent = 'Unlock Console';
+
+      el.loginBtn.disabled = true;
+      el.loginBtn.textContent = 'Signing in...';
+      try {
+        await apiFetch('/api/admin/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email,
+            password,
+            rememberMe: Boolean(el.rememberMeInput.checked),
+          }),
+        });
+        el.adminPasswordInput.value = '';
+        await loadOrders(false);
+      } catch (err) {
+        showAlert(err.message, 'error');
+      } finally {
+        el.loginBtn.disabled = false;
+        el.loginBtn.textContent = 'Open Admin Dashboard';
+      }
     });
 
     try {
-      const saved = sessionStorage.getItem(SESSION_KEY);
-      if (saved) {
-        state.adminKey = saved;
-        loadOrders(false);
+      const session = await apiFetch('/api/admin/session');
+      state.requiresEmail = Boolean(session.requiresEmail);
+      el.adminEmailField.classList.toggle('hidden', !state.requiresEmail);
+
+      if (session.usesApiKeyFallback) {
+        el.adminPasswordLabel.textContent = 'Admin Passphrase / Legacy Key';
+        el.adminPasswordInput.placeholder = 'Enter ADMIN_API_KEY (or switch to ADMIN_PASSWORD in .env)';
       }
-    } catch {
-      // Ignore
+
+      if (!session.configured) {
+        showLogin('Admin login is disabled. Set ADMIN_PASSWORD (8+ characters) in your .env or host Environment tab.');
+        el.loginBtn.disabled = true;
+        return;
+      }
+
+      if (session.authenticated) {
+        await loadOrders(false);
+      } else {
+        showLogin('');
+      }
+    } catch (err) {
+      showLogin(err.message || 'Unable to verify admin session.');
     }
   }
 

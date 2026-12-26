@@ -16,13 +16,13 @@ A secure checkout page (HTML/CSS/JS) with a **zero-dependency Node.js backend** 
    cd "C:\Users\YUVARAJ MAJI\.gemini\antigravity\scratch\upi-ppd-checkout"
    ```
 
-2. **Copy your `.env` file and generate real secrets**:
+2. **Copy your `.env` file and set secrets**:
    ```powershell
    Copy-Item .env.example .env
    node -e "console.log('TOKEN_SECRET=' + require('crypto').randomBytes(32).toString('hex'))"
-   node -e "console.log('ADMIN_API_KEY=' + require('crypto').randomBytes(24).toString('hex'))"
    ```
-   Paste those two values into `.env` (and set your `PRODUCT_NAME`, `PRODUCT_PRICE_INR`, etc.).
+   Paste `TOKEN_SECRET=...` into `.env`, and set your chosen **`ADMIN_PASSWORD`** (8+ characters; optional `ADMIN_EMAIL`).
+   *(No long hex `ADMIN_API_KEY` required — sign in once at `/admin` and leave **Keep me signed in for 30 days** checked so `/admin` opens directly on your device.)*
 
 3. **Copy your uploaded QR code image**:
    ```powershell
@@ -76,15 +76,19 @@ npm install qrcode
   - Blocks right-click, drag, text selection, copy/cut, `Ctrl+S`/`Ctrl+P`/`Ctrl+U`/`F12`/`PrintScreen`, blanks the page under `@media print`, overrides `getDisplayMedia`, rotates a floating watermark pill, and hides the document whenever the window loses focus or switches tabs.
   - *Honest browser limitation*: standard web browsers cannot 100% block OS-level screenshots, hardware/OS screen recording (e.g., OBS, Xbox Game Bar, macOS capture), DevTools inspection, or external cameras. For absolute anti-copy control against determined buyers, rasterize PDF pages to watermarked images server-side or distribute via a native app with OS DRM (`FLAG_SECURE` on Android / Apple Screen Recording restrictions).
 - **UTR replay protection**: each 12-digit UTR can only be reserved/redeemed by one order.
-- **Order access key (`X-Order-Key`)**: prevents other users from guessing Order IDs to view receipts or open someone else's document. Stored as a SHA-256 hash on the server.
+- **Dual authentication (separate User & Admin sessions)**:
+  - **Users** create an account and sign in formally (`crypto.scrypt` salted password hashes + 7-day `HttpOnly; SameSite=Lax` cookie, `Secure` in production) to submit UTRs, track orders, and unlock their approved PPD across devices.
+  - **Admins** sign in once with `ADMIN_PASSWORD` (plus optional `ADMIN_EMAIL`, or optional `ADMIN_PASSWORD_HASH` / legacy `ADMIN_API_KEY` fallback) to receive a **30-day `HttpOnly; SameSite=Strict` cookie** so `/admin` opens directly on return visits. Changing `ADMIN_PASSWORD` immediately invalidates all active admin sessions.
+  - CSRF protection (`Origin`/`Host` + `Sec-Fetch-Site` check) protects all cookie-authenticated `POST` routes.
+- **Order ownership checks**: orders are bound to `user.id` on the server (with legacy `X-Order-Key` support for pre-upgrade orders), preventing other users from viewing receipts or opening someone else's document.
 - **Signed, short-lived content tokens**: `/api/content/info` and `/api/content/document` require `Authorization: Bearer <token>`, validating HMAC-SHA256 signature, expiration, **and** confirming order status is still `paid`.
-- **Fail-closed admin & webhook endpoints**: `/admin` APIs return `503` if `ADMIN_API_KEY` is unset (`< 16` chars); webhooks return `503` if `RAZORPAY_WEBHOOK_SECRET` is unset. Comparisons use `crypto.timingSafeEqual` on SHA-256 digests.
+- **Fail-closed admin & webhook endpoints**: `/admin` APIs return `503` if neither `ADMIN_PASSWORD`, `ADMIN_PASSWORD_HASH`, nor `ADMIN_API_KEY` is configured; webhooks return `503` if `RAZORPAY_WEBHOOK_SECRET` is unset. Comparisons use `crypto.timingSafeEqual` on SHA-256 digests.
 - **Razorpay defense-in-depth**: verifies HMAC-SHA256 signature **plus** fetches the payment from `https://api.razorpay.com/v1/payments/:id` to double-check `status`, `order_id`, `amount`, and `currency`.
 - **Strict static serving & headers**: path traversal/dotfile/symlink blocking, strict CSP (no inline scripts/styles, `object-src 'none'`), `Permissions-Policy: display-capture=()`, `X-Robots-Tag: noindex, nofollow, noarchive`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` on content endpoints, rate limiting on all API routes, and atomic JSON file writes (`data/orders.json`).
 
 ## Production Checklist
 
 - Deploy behind HTTPS (Nginx, Caddy, Render, Railway, VPS with TLS) and set `NODE_ENV=production` in `.env` (enables HSTS).
-- Use strong 32+ byte CSPRNG values for `TOKEN_SECRET` and `ADMIN_API_KEY`.
+- Use a strong 32+ byte CSPRNG value for `TOKEN_SECRET` and a strong unique `ADMIN_PASSWORD` (or `ADMIN_PASSWORD_HASH`).
 - In Razorpay mode, consider tightening `validStatus` in `server.js` from `captured || authorized` to strictly `captured` once webhooks are enabled.
 - Replace the file-based `lib/store.js` with Postgres/SQLite if running multiple server instances or high traffic.

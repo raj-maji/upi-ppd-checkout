@@ -51,10 +51,11 @@ This repo already includes [`render.yaml`](./render.yaml).
 3. Select your private repo `raj-maji/upi-ppd-checkout`.
 4. Render reads `render.yaml` automatically and sets:
    - `NODE_ENV=production`, `HOST=0.0.0.0`, `TRUST_PROXY=true`
-   - `TOKEN_SECRET` and `ADMIN_API_KEY` (fresh random secrets generated automatically)
+   - `TOKEN_SECRET` (fresh random secret generated automatically)
+   - `ADMIN_PASSWORD` (and optional `ADMIN_EMAIL`) — type your chosen password (8+ chars) when prompted
    - Health check at `/healthz`
 5. Click **Apply**.
-6. Once live, open **Environment** in your Render dashboard to copy your generated `ADMIN_API_KEY` (used to sign in at `https://your-app.onrender.com/admin`).
+6. Once live, open `https://your-app.onrender.com/admin`, sign in once with your `ADMIN_PASSWORD`, and leave **Keep me signed in for 30 days** checked so `/admin` opens directly afterward!
 
 > **Important about storage on Render:**
 > The free tier uses an **ephemeral filesystem** (orders in `data/orders.json` reset when the service sleeps/redeploys). For real paid orders:
@@ -81,7 +82,8 @@ This repo already includes [`render.yaml`](./render.yaml).
    PRODUCT_NAME=PPD Digital Access (PDF)
    PRODUCT_PRICE_INR=199
    TOKEN_SECRET=<generate fresh 64-char hex>
-   ADMIN_API_KEY=<generate fresh 48-char hex>
+   ADMIN_PASSWORD=<your chosen strong admin password, 8+ chars>
+   # ADMIN_EMAIL=you@example.com  (optional)
    DATA_DIR=/var/data
    CONTENT_FILE_PATH=/var/data/content.pdf
    PROTECTED_DOC_PATH=/var/data/protected-document.json
